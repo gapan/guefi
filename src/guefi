@@ -8,6 +8,7 @@ from gi.repository import Gtk
 import os
 import sys
 import json
+import re
 import struct
 import tempfile
 import uuid
@@ -338,14 +339,16 @@ class UEFI:
                 elif part1.startswith('Timeout:'):
                     self.timeout = int(part2.partition(' sec')[0])
                 elif part1.startswith('Boot'):
-                    if part1.endswith('*'):
-                        enabled = True
-                        number = part1.partition('*')[0].partition('Boot')[2]
-                        name = part2.split('\t')[0]
-                    else:
-                        enabled = False
-                        number = part1.partition('Boot')[2]
-                        name = part2.partition(' ')[2]
+                    # "Boot0001* name\tdevice path" for active entries,
+                    # "Boot0001  name\tdevice path" for inactive ones. The
+                    # device path is not always there.
+                    match = re.match(r'Boot([0-9A-Fa-f]{4})([* ]) (.*)$',
+                            line_str)
+                    if not match:
+                        continue
+                    number = match.group(1)
+                    enabled = match.group(2) == '*'
+                    name = match.group(3).split('\t')[0]
                     if number == self.boot_next:
                         boot_next = True
                     else:
