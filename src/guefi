@@ -39,6 +39,10 @@ class UEFI:
             self.update()
 
     def get_efi_partition(self):
+        # There may be more than one EFI System Partition (e.g. one per
+        # disk). Collect all of them and prefer the one that is mounted,
+        # falling back to the first one found.
+        candidates = []
         p = subprocess.Popen('lsblk -p -l -t -o name,parttype,maj:min,uuid,pkname,pttype,type'.split(' '), stdout=subprocess.PIPE)
         output = p.communicate()[0].splitlines()
         retval = p.returncode
@@ -51,26 +55,40 @@ class UEFI:
                     if dev_type.lower() == 'part':
                         if (partition_type.lower() == 'dos' and os_type.lower() == '0xef') or \
                            (partition_type.lower() == 'gpt' and os_type.lower() == 'c12a7328-f81f-11d2-ba4b-00a0c93ec93b'):
-                            part_number = maj_min.split(':')[1]
-                            return disk, partition, part_number
+                            part_number = self.get_partition_number(partition)
+                            if part_number:
+                                candidates.append((disk, partition, part_number))
                 except ValueError:
                     # raised when dev_type is "disk" because most columns are
                     # not filled in
                     pass
+        for candidate in candidates:
+            if self.find_mountpoint(candidate[1]):
+                return candidate
+        if candidates:
+            return candidates[0]
+        return None
+
+    def get_partition_number(self, partition):
+        # The partition number is not the same as the device minor number
+        # (e.g. /dev/sdb1 is 8:17), so read it from sysfs.
+        name = os.path.basename(os.path.realpath(partition))
+        try:
+            with open('/sys/class/block/%s/partition' % name) as f:
+                return f.read().strip()
+        except OSError:
+            return None
+
+    def find_mountpoint(self, partition):
+        p = subprocess.Popen(['findmnt', '-n', '-o', 'TARGET', '--source',
+                partition], stdout=subprocess.PIPE)
+        output = p.communicate()[0].splitlines()
+        if p.returncode == 0 and output:
+            return output[0].decode()
         return None
 
     def get_efi_mountpoint(self):
-        p = subprocess.Popen(['findmnt', self.efi_partition],
-                stdout=subprocess.PIPE)
-        output = p.communicate()[0].splitlines()
-        retval = p.returncode
-        if retval == 0:
-            for line in output:
-                line_str = line.decode()
-                if self.efi_partition in line_str:
-                    return line_str.partition(' ')[0]
-        else:
-            return None
+        return self.find_mountpoint(self.efi_partition)
 
     def add_entry(self, entry):
         self.entries_list.append(entry)
