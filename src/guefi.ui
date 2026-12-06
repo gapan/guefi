@@ -374,7 +374,7 @@
     <property name="skip-taskbar-hint">True</property>
     <property name="transient-for">guefi</property>
     <property name="program-name">guefi</property>
-    <property name="copyright">Copyright © 2016-2022 George Vlahavas</property>
+    <property name="copyright">Copyright © 2016-2026 George Vlahavas</property>
     <property name="comments" translatable="yes">A GTK+3 frontend for efibootmgr</property>
     <property name="website">https://github.com/gapan/guefi</property>
     <property name="website-label">https://github.com/gapan/guefi</property>
