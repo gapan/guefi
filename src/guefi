@@ -33,15 +33,32 @@ class EntryAction:
 class UEFI:
 
     def __init__(self):
-        efi_partition = self.get_efi_partition()
-        if efi_partition:
-            self.efi_hd, self.efi_partition, self.efi_partition_number = efi_partition
+        self.efi_hd = None
+        self.efi_partition = None
+        self.efi_partition_number = None
+        # There may be more than one EFI System Partition (e.g. one per
+        # disk). Use the first one that is mounted, falling back to the
+        # first one found. The user can select a different one in the UI.
+        self.efi_partitions = self.get_efi_partitions()
+        selected = None
+        for candidate in self.efi_partitions:
+            if self.find_mountpoint(candidate[1]):
+                selected = candidate
+                break
+        if selected is None and self.efi_partitions:
+            selected = self.efi_partitions[0]
+        if selected:
+            self.select_efi_partition(selected)
+        else:
             self.update()
 
-    def get_efi_partition(self):
-        # There may be more than one EFI System Partition (e.g. one per
-        # disk). Collect all of them and prefer the one that is mounted,
-        # falling back to the first one found.
+    def select_efi_partition(self, efi_partition):
+        self.efi_hd, self.efi_partition, self.efi_partition_number = efi_partition
+        return self.update()
+
+    def get_efi_partitions(self):
+        # returns a list of (disk, partition, partition number) tuples, one
+        # for every EFI System Partition found
         candidates = []
         p = subprocess.Popen('lsblk -p -l -t -o name,parttype,maj:min,uuid,pkname,pttype,type'.split(' '), stdout=subprocess.PIPE)
         output = p.communicate()[0].splitlines()
@@ -62,12 +79,7 @@ class UEFI:
                     # raised when dev_type is "disk" because most columns are
                     # not filled in
                     pass
-        for candidate in candidates:
-            if self.find_mountpoint(candidate[1]):
-                return candidate
-        if candidates:
-            return candidates[0]
-        return None
+        return candidates
 
     def get_partition_number(self, partition):
         # The partition number is not the same as the device minor number
@@ -80,6 +92,8 @@ class UEFI:
             return None
 
     def find_mountpoint(self, partition):
+        if not partition:
+            return None
         p = subprocess.Popen(['findmnt', '-n', '-o', 'TARGET', '--source',
                 partition], stdout=subprocess.PIPE)
         output = p.communicate()[0].splitlines()
@@ -222,6 +236,42 @@ class GUEFI:
     #
     def gtk_main_quit(self, widget, data=None):
         Gtk.main_quit()
+
+    def on_combobox_esp_changed(self, widget):
+        index = self.combobox_esp.get_active()
+        if index < 0:
+            return
+        efi_partition = self.uefi.efi_partitions[index]
+        if efi_partition[1] == self.uefi.efi_partition:
+            return
+        if not self.uefi.find_mountpoint(efi_partition[1]):
+            # it may have been unmounted after GUEFI was started
+            msg = _("The selected EFI System Partition is not mounted")
+            self.show_dialog(msg, parent = self.window)
+            self.select_current_esp()
+            return
+        self.uefi.select_efi_partition(efi_partition)
+        self.update_list()
+
+    # selects the ESP that is currently in use in the ESP combobox
+    def select_current_esp(self):
+        for index, efi_partition in enumerate(self.uefi.efi_partitions):
+            if efi_partition[1] == self.uefi.efi_partition:
+                self.combobox_esp.set_active(index)
+                break
+
+    def populate_esp_list(self):
+        self.liststore_esp.clear()
+        for efi_partition in self.uefi.efi_partitions:
+            partition = efi_partition[1]
+            mountpoint = self.uefi.find_mountpoint(partition)
+            if mountpoint:
+                label = "%s (%s)" % (partition, mountpoint)
+            else:
+                label = "%s (%s)" % (partition, _("not mounted"))
+            self.liststore_esp.append([label, mountpoint is not None])
+        self.select_current_esp()
+        self.combobox_esp.set_sensitive(len(self.uefi.efi_partitions) > 1)
 
     def on_button_add_clicked(self, widget):
         self.entry_add_name.set_text('')
@@ -668,6 +718,9 @@ class GUEFI:
         self.treeviewcolumn_boot_next = builder.get_object('treeviewcolumn_boot_next')
         self.liststore_entries = builder.get_object('liststore_entries')
         self.label_timeout = builder.get_object('label_timeout')
+        self.combobox_esp = builder.get_object('combobox_esp')
+        self.liststore_esp = builder.get_object('liststore_esp')
+        self.populate_esp_list()
         self.update_list()
 
         # Add boot entry dialog
