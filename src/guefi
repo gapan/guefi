@@ -7,6 +7,10 @@ gi.require_version('Gtk', '3.0')
 from gi.repository import Gtk
 import os
 import sys
+import json
+import struct
+import tempfile
+import uuid
 
 # Internationalization
 import locale
@@ -24,6 +28,103 @@ def efi_name_test(name):
         return False
     allowed = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.,:;()/ "
     return all(c in allowed for c in name)
+
+EFI_GLOBAL_GUID = '8be4df61-93ca-11d2-aa0d-00e098032b8c'
+EFIVARS_DIR = '/sys/firmware/efi/efivars'
+# EFI_VARIABLE_NON_VOLATILE | EFI_VARIABLE_BOOTSERVICE_ACCESS |
+# EFI_VARIABLE_RUNTIME_ACCESS, which is what efibootmgr sets
+EFI_BOOT_VARIABLE_ATTRIBUTES = 0x7
+LOAD_OPTION_ACTIVE = 0x1
+
+class LoadOption:
+    '''A parsed EFI_LOAD_OPTION, as stored in a Boot#### variable.'''
+
+    def __init__(self, data):
+        # efivarfs files start with the 32-bit variable attributes
+        if len(data) < 10:
+            raise ValueError('load option too short')
+        self.var_attributes, = struct.unpack_from('<I', data, 0)
+        option = data[4:]
+        self.attributes, path_list_length = struct.unpack_from('<IH', option, 0)
+        offset = 6
+        while option[offset:offset + 2] != b'\0\0':
+            if offset + 2 > len(option):
+                raise ValueError('unterminated description')
+            offset += 2
+        self.description = option[6:offset].decode('utf-16-le')
+        offset += 2
+        path_list = option[offset:offset + path_list_length]
+        if len(path_list) != path_list_length:
+            raise ValueError('truncated device path list')
+        self.optional_data = option[offset + path_list_length:]
+        # list of (type, subtype, node data) tuples
+        self.nodes = []
+        position = 0
+        while position < len(path_list):
+            if position + 4 > len(path_list):
+                raise ValueError('truncated device path node')
+            node_type, node_subtype, length = struct.unpack_from('<BBH',
+                    path_list, position)
+            if length < 4 or position + length > len(path_list):
+                raise ValueError('invalid device path node length')
+            self.nodes.append((node_type, node_subtype,
+                path_list[position + 4:position + length]))
+            position += length
+
+    def get_hd_file_path(self):
+        '''Returns (HD node data, loader) if the device path is exactly
+        HD()/File(), the only form efibootmgr creates. Returns None
+        otherwise.'''
+        if len(self.nodes) != 3:
+            return None
+        hd, file_path, end = self.nodes
+        if hd[:2] != (4, 1) or len(hd[2]) != 38 or \
+                file_path[:2] != (4, 4) or end[:2] != (0x7f, 0xff):
+            return None
+        try:
+            loader = file_path[2].decode('utf-16-le')
+        except UnicodeDecodeError:
+            return None
+        if not loader.endswith('\0'):
+            return None
+        return hd[2], loader[:-1]
+
+
+def read_load_option(number):
+    '''Returns the LoadOption for Boot<number>, or None if it cannot be
+    read or parsed.'''
+    path = os.path.join(EFIVARS_DIR, 'Boot%s-%s' % (number, EFI_GLOBAL_GUID))
+    try:
+        with open(path, 'rb') as f:
+            return LoadOption(f.read())
+    except (OSError, ValueError, struct.error, UnicodeDecodeError):
+        return None
+
+
+def read_sysfs_int(path):
+    with open(path) as f:
+        return int(f.read().strip())
+
+
+class EditError(Exception):
+    pass
+
+
+class EditTarget:
+    '''Everything needed to recreate a boot entry when editing it.'''
+
+    def __init__(self, number, load_option, hd, loader, disk, partition,
+            partition_number, mountpoint):
+        self.number = number
+        self.load_option = load_option
+        self.hd = hd
+        # the loader path, using / as the separator
+        self.loader = loader.replace('\\', '/')
+        self.disk = disk
+        self.partition = partition
+        self.partition_number = partition_number
+        self.mountpoint = mountpoint
+
 
 class EntryAction:
     DoNothing = 0
@@ -107,15 +208,93 @@ class UEFI:
     def add_entry(self, entry):
         self.entries_list.append(entry)
 
-    def create_entry(self, name, loader=None):
+    def create_entry(self, name, loader=None, disk=None,
+            partition_number=None, optional_data_file=None):
+        if disk is None:
+            disk = self.efi_hd
+            partition_number = self.efi_partition_number
+        cmd = ['efibootmgr', '-c', '-d', disk, '-p', partition_number]
         if loader:
-            new_loader = loader.replace('/', '\\')
-            cmd = ['efibootmgr', '-c', '-d', self.efi_hd, '-l', new_loader,
-                    '-p', self.efi_partition_number, '-L', name]
-        else:
-            cmd = ['efibootmgr', '-c', '-d', self.efi_hd,
-                    '-p', self.efi_partition_number, '-L', name]
+            cmd += ['-l', loader.replace('/', '\\')]
+        if optional_data_file:
+            cmd += ['-@', optional_data_file]
+        cmd += ['-L', name]
         return subprocess.call(cmd)
+
+    def find_hd_partitions(self, hd):
+        '''Returns a list of (disk, partition, partition number) tuples for
+        the partitions that match an HD() device path node.'''
+        part_number, start, size = struct.unpack_from('<IQQ', hd, 0)
+        signature = hd[20:36]
+        mbr_type, signature_type = hd[36], hd[37]
+        if mbr_type == 2 and signature_type == 2:
+            partition_table = 'gpt'
+            wanted = str(uuid.UUID(bytes_le=signature))
+        elif mbr_type == 1 and signature_type == 1:
+            partition_table = 'dos'
+            wanted = '%08x' % struct.unpack_from('<I', signature, 0)
+        else:
+            return []
+        p = subprocess.Popen(['lsblk', '-J', '-l', '-p', '-o',
+            'NAME,PKNAME,PARTUUID,PTUUID,PTTYPE,TYPE'],
+            stdout=subprocess.PIPE)
+        output = p.communicate()[0]
+        if p.returncode != 0:
+            return []
+        try:
+            devices = json.loads(output.decode())['blockdevices']
+        except (ValueError, KeyError):
+            return []
+        matches = []
+        for device in devices:
+            if device.get('type') != 'part' or \
+                    device.get('pttype') != partition_table:
+                continue
+            if partition_table == 'gpt':
+                found = (device.get('partuuid') or '').lower()
+            else:
+                found = (device.get('ptuuid') or '').lower()
+            if found != wanted:
+                continue
+            # check that the partition number, start and size are the same
+            # too. sysfs uses 512-byte sectors, HD() uses logical blocks.
+            name = os.path.basename(os.path.realpath(device['name']))
+            disk_name = os.path.basename(os.path.realpath(device['pkname']))
+            try:
+                block_size = read_sysfs_int('/sys/class/block/%s/queue/logical_block_size' % disk_name)
+                if read_sysfs_int('/sys/class/block/%s/partition' % name) != part_number or \
+                        read_sysfs_int('/sys/class/block/%s/start' % name) * 512 != start * block_size or \
+                        read_sysfs_int('/sys/class/block/%s/size' % name) * 512 != size * block_size:
+                    continue
+            except (OSError, ValueError, TypeError):
+                continue
+            matches.append((device['pkname'], device['name'],
+                str(part_number)))
+        return matches
+
+    def get_edit_target(self, number):
+        '''Returns an EditTarget for Boot<number>. Raises EditError with the
+        reason if the entry cannot be recreated without losing anything.'''
+        load_option = read_load_option(number)
+        if load_option is None:
+            raise EditError(_("Its data could not be read."))
+        path = load_option.get_hd_file_path()
+        if path is None:
+            raise EditError(_("It does not point to a file on a disk partition."))
+        # efibootmgr can only set the "active" attribute, everything else
+        # (hidden, force reconnect, category) would be lost
+        if load_option.attributes & ~LOAD_OPTION_ACTIVE or \
+                load_option.var_attributes != EFI_BOOT_VARIABLE_ATTRIBUTES:
+            raise EditError(_("It has attributes that cannot be preserved."))
+        hd, loader = path
+        matches = self.find_hd_partitions(hd)
+        if len(matches) == 0:
+            raise EditError(_("The partition it points to could not be found."))
+        if len(matches) > 1:
+            raise EditError(_("More than one partition matches it."))
+        disk, partition, partition_number = matches[0]
+        return EditTarget(number, load_option, hd, loader, disk, partition,
+                partition_number, self.find_mountpoint(partition))
 
     def delete_entry(self, number):
         for i in self.entries_list:
@@ -130,20 +309,6 @@ class UEFI:
     def delete_timeout(self):
         p = subprocess.call(['efibootmgr', '-T'])
         return p
-
-    def get_loader(self, number):
-        loader = None
-        p = subprocess.Popen(['efibootmgr', '-v'], stdout=subprocess.PIPE)
-        output = p.communicate()[0].splitlines()
-        retval = p.returncode
-        if retval == 0:
-            for line in output:
-                line_str = line.decode()
-                if line_str.startswith("Boot%s" % number):
-                    if 'File(' in line_str:
-                        loader = line_str.partition('File(')[2].partition(')')[0]
-                    break
-        return loader
 
     def set_boot_order(self, order):
         return subprocess.call(['efibootmgr', '-o', ','.join(order)])
@@ -185,19 +350,17 @@ class UEFI:
                         boot_next = True
                     else:
                         boot_next = False
-                    loader = self.get_loader(number)
                     entry = Entry(number, name, enabled=enabled,
-                            boot_next = boot_next, loader=loader)
+                            boot_next = boot_next)
                     self.add_entry(entry)
         return retval
 
 class Entry:
 
-    def __init__(self, number, name, enabled=True, boot_next=False, loader='\elilo.efi'):
+    def __init__(self, number, name, enabled=True, boot_next=False):
         self.number = number
         self.name = name
         self.enabled = enabled
-        self.loader = loader
         self.boot_next = boot_next
 
     def activate(self):
@@ -286,33 +449,33 @@ class GUEFI:
         try:
             name, number = self.get_current_selection()
         except TypeError:
-            pass
+            return
+        try:
+            target = self.uefi.get_edit_target(number)
+        except EditError as e:
+            msg = "%s. %s" % (_("This UEFI boot entry cannot be edited"),
+                    e)
+            self.show_dialog(msg, parent = self.window,
+                    dialog_type = Gtk.MessageType.INFO)
+            return
+        self.edit_target = target
+        self.new_loader = target.loader
+        self.entry_edit_name.set_text(target.load_option.description)
+        self.entry_edit_loader_path.set_text(
+                "%s/" % os.path.dirname(target.loader))
+        if target.mountpoint:
+            self.filechooserbutton_edit_loader.set_sensitive(True)
+            self.filechooserbutton_edit_loader.set_tooltip_text(None)
+            self.filechooserbutton_edit_loader.select_filename(
+                    target.mountpoint + target.loader)
         else:
-            loader = None
-            loader_efi_path = None
-            loader_mounted_path = None
-            loader_basename = None
-            for i in self.uefi.entries_list:
-                if i.number == number and i.loader:
-                    loader = i.loader.replace('\\', '/')
-                    break
-            if loader:
-                loader_basename = os.path.basename(loader)
-                loader_dir = "%s/" % os.path.dirname(loader)
-                loader_efi_path = loader.partition(loader_basename)[0]
-                loader_mounted_path = "%s%s" % (self.uefi.efi_mountpoint,
-                        loader_efi_path)
-                loader_full_path = "%s/%s" % (loader_mounted_path,
-                        loader_basename)
-                self.entry_edit_loader_path.set_text(loader_dir)
-                self.filechooserbutton_edit_loader.select_filename(loader_full_path)
-                self.entry_edit_name.set_text(name)
-                self.boot_number_to_edit = number
-                self.dialog_edit.show()
-            else:
-                msg = _("This UEFI boot entry cannot be edited")
-                self.show_dialog(msg, parent = self.window,
-                        dialog_type = Gtk.MessageType.INFO)
+            # the loader can only be changed if we can browse the files of
+            # the partition the entry points to
+            self.filechooserbutton_edit_loader.set_sensitive(False)
+            self.filechooserbutton_edit_loader.set_tooltip_text("%s (%s)" %
+                    (_("The partition of this boot entry is not mounted, so its loader cannot be changed"),
+                    target.partition))
+        self.dialog_edit.show()
 
     def on_button_remove_clicked(self, widget):
         try:
@@ -458,8 +621,12 @@ class GUEFI:
     # this runs whenever a new file is selected through the "Add" dialog
     def on_filechooserbutton_loader_file_set(self, widget):
         filename = self.filechooserbutton_loader.get_filename()
-        self.new_loader = self.get_loader_from_filename(filename)
-        if not self.new_loader:
+        self.new_loader = self.get_loader_from_filename(filename,
+                self.uefi.efi_mountpoint)
+        if self.new_loader:
+            self.entry_loader_path.set_text(
+                    "%s/" % os.path.dirname(self.new_loader))
+        else:
             # show an error message that warns about the EFI loader location
             msg = _("The EFI loader you have selected is not located inside the EFI partition")
             self.show_dialog(msg, parent = self.dialog_add)
@@ -470,137 +637,133 @@ class GUEFI:
     # Edit dialog actions
     #
     def on_button_edit_ok_clicked(self, widget):
-        # efibootmgr does not actually allow for editing an existing entry.
-        # One has to create a new entry and delete the old one. This makes
-        # "editing" a lot more complicated that it should have been.
-        number = self.boot_number_to_edit
-        # switch this to True if something happens. Helps avoiding arrowhead
-        # code.
-        error = False
-        done = False
-        for i in self.uefi.entries_list:
-            if i.number == number:
-                old_name = i.name
-                old_loader = i.loader.replace('\\', '/')
-                enabled = i.enabled
-                boot_next = i.boot_next
+        target = self.edit_target
         new_name = self.entry_edit_name.get_text()
-        filename = self.filechooserbutton_edit_loader.get_filename()
-        self.new_loader = self.get_loader_from_filename(filename)
         if not self.new_loader:
-            # show an error message that warns about the EFI loader location
-            error = True
             msg = _("The EFI loader you have selected is not located inside the EFI partition")
             self.show_dialog(msg, parent = self.dialog_edit)
-            self.entry_edit_loader_path.set_text('**%s**' % _("ERROR"))
-        elif not efi_name_test(new_name):
-            error = True
+            return
+        if not efi_name_test(new_name):
             msg = "%s %s" % (_("Invalid name. Allowed characters are the space character and the following:"),
                     "A-Z a-z 0-9 .,:;-_()/")
             self.show_dialog(msg, parent = self.dialog_edit)
-        if not error:
-            # store the current position in the boot order, so we can later put
-            # the new entry at the same position
-            boot_order = self.uefi.boot_order
-            if old_name != new_name or old_loader != self.new_loader:
-                p = self.uefi.create_entry(new_name, loader = self.new_loader)
-                if p != 0:
-                    error = True
-                    msg = "%s %s" % (_("Something went wrong."),
-                        _("Adding new boot entry failed."))
-                    self.show_dialog(msg, parent = self.dialog_edit)
-            else:
-                # Both label and loader have not changed, so nothing else to do
-                # here.
-                done = True
-        if not error and not done:
-            # OK, the new boot entry has been succesfully created. Time to
-            # delete the old one now
-            # Let's update the UEFI info first. The first item in the new
-            # boot order is our new entry.
-            p = self.uefi.update()
-            if p != 0:
-                error = True
-                msg = "%s %s" % (_("Something went wrong."),
-                    _("Could not update UEFI information."))
-                self.show_dialog(msg, parent = self.dialog_edit)
-        if not error and not done:
-            # time to delete the old entry
-            p = subprocess.call(['efibootmgr', '-B', '-b', number])
-            if p != 0:
-                error = True
-                msg = "%s %s" % (_("Something went wrong."),
-                    _("Deleting old boot entry failed."))
-                self.show_dialog(msg, parent = self.dialog_edit)
-        if not error and not done:
-            # OK, the old boot entry has now been deleted. Now
-            # rearrange the boot order to be the same as it was
-            # before adding the new entry and deleting the old one
-            new_number = self.uefi.boot_order[0]
+            return
+        if new_name != target.load_option.description or \
+                self.new_loader != target.loader:
+            try:
+                self.edit_entry(target, new_name, self.new_loader)
+            except EditError as e:
+                self.show_dialog("%s %s" % (_("Something went wrong."), e),
+                        parent = self.dialog_edit)
+                self.update_list()
+                return
+        self.update_list()
+        self.edit_target = None
+        self.new_loader = None
+        self.dialog_edit.hide()
+
+    # efibootmgr does not allow for editing an existing entry. One has to
+    # create a new entry and delete the old one. The new entry is checked
+    # against the old one before the old one is deleted, so that nothing
+    # but the name and loader changes. Raises EditError on failure.
+    def edit_entry(self, target, new_name, new_loader):
+        number = target.number
+        old = target.load_option
+        boot_next = (number == self.uefi.boot_next)
+        # store the current boot order, so we can later put the new entry
+        # at the same position
+        boot_order = list(self.uefi.boot_order)
+        numbers_before = set(i.number for i in self.uefi.entries_list)
+
+        # pass the optional data (e.g. arguments for the loader) of the old
+        # entry on to the new one
+        data_file = None
+        try:
+            if old.optional_data:
+                fd, data_file = tempfile.mkstemp(prefix='guefi-')
+                with os.fdopen(fd, 'wb') as f:
+                    f.write(old.optional_data)
+            p = self.uefi.create_entry(new_name, loader = new_loader,
+                    disk = target.disk,
+                    partition_number = target.partition_number,
+                    optional_data_file = data_file)
+        finally:
+            if data_file:
+                os.unlink(data_file)
+        if p != 0:
+            raise EditError(_("Adding new boot entry failed."))
+        if self.uefi.update() != 0:
+            raise EditError(_("Could not update UEFI information."))
+        new_numbers = set(i.number for i in self.uefi.entries_list) - numbers_before
+        if len(new_numbers) != 1:
+            raise EditError(_("Could not update UEFI information."))
+        new_number = new_numbers.pop()
+
+        # make sure the new entry is exactly the old one, apart from the
+        # name and loader. If not, remove it and leave the old one alone.
+        new = read_load_option(new_number)
+        new_path = new.get_hd_file_path() if new else None
+        if new is None or new_path is None or \
+                new.description != new_name or \
+                new.attributes != LOAD_OPTION_ACTIVE or \
+                new.var_attributes != old.var_attributes or \
+                new.optional_data != old.optional_data or \
+                new_path[0] != target.hd or \
+                new_path[1] != new_loader.replace('/', '\\'):
+            subprocess.call(['efibootmgr', '-B', '-b', new_number])
+            raise EditError(_("The new boot entry did not match the original one, so it was removed. The original boot entry has not been changed."))
+
+        # time to delete the old entry
+        p = subprocess.call(['efibootmgr', '-B', '-b', number])
+        if p != 0:
+            raise EditError(_("Deleting old boot entry failed."))
+        # rearrange the boot order to be the same as it was before adding
+        # the new entry and deleting the old one
+        if number in boot_order:
             boot_order[boot_order.index(number)] = new_number
-            p = self.uefi.set_boot_order(boot_order)
-            if p != 0:
-                error = True
-                msg = "%s %s" % (_("Something went wrong."),
-                    _("Could not rearrange boot order"))
-                self.show_dialog(msg, parent = self.dialog_edit)
-        if not error and not done and not enabled:
-            # if the previous entry is disabled, so should be the new one.
-            # Default for a new entry is to be enabled, so we don't have to
-            # explicitly enabled it.
+            if self.uefi.set_boot_order(boot_order) != 0:
+                raise EditError(_("Could not rearrange boot order"))
+        # if the previous entry was disabled, so should be the new one.
+        # New entries are enabled.
+        if not old.attributes & LOAD_OPTION_ACTIVE:
             p = subprocess.call(['efibootmgr', '-A', '-b', new_number])
             if p != 0:
-                error = True
-                msg = "%s %s" % (_("Something went wrong."),
-                    _("Could not disable boot entry."))
-                self.show_dialog(msg, parent = self.dialog_edit)
-        if not error and not done and boot_next:
-            # if the previous entry is set as BootNext, so should be the new
-            # one. Default for a new entry is to be disabled.
+                raise EditError(_("Could not disable boot entry."))
+        # if the previous entry was set as BootNext, so should be the new one
+        if boot_next:
             p = subprocess.call(['efibootmgr', '-n', new_number])
             if p != 0:
-                error = True
-                msg = "%s %s" % (_("Something went wrong."),
-                    _("Could not set BootNext attribute."))
-                self.show_dialog(msg, parent = self.dialog_edit)
-        if not error:
-            # Done! Finally!
-            # Let's update the main window list and clean up
-            self.update_list()
-            self.boot_number_to_edit = None
-            self.new_loader = None
-            self.dialog_edit.hide()
+                raise EditError(_("Could not set BootNext attribute."))
 
     def on_button_edit_cancel_clicked(self, widget):
-        self.boot_number_to_edit = None
+        self.edit_target = None
         self.new_loader = None
         self.dialog_edit.hide()
 
     # this runs whenever a new file is selected through the "Edit" dialog
     def on_filechooserbutton_edit_loader_file_set(self, widget):
         filename = self.filechooserbutton_edit_loader.get_filename()
-        self.new_loader = self.get_loader_from_filename(filename)
+        self.new_loader = self.get_loader_from_filename(filename,
+                self.edit_target.mountpoint)
         if not self.new_loader:
             # show an error message that warns about the EFI loader location
             msg = _("The EFI loader you have selected is not located inside the EFI partition")
-            self.show_dialog(msg, parent = self.dialog_add)
+            self.show_dialog(msg, parent = self.dialog_edit)
             self.entry_edit_loader_path.set_text('**%s**' % _("ERROR"))
-            self.new_loader = None
         else:
             new_path = "%s/" % os.path.dirname(self.new_loader)
             self.entry_edit_loader_path.set_text(new_path)
 
-    # this is used by both the Add and Edit dialogs and returns the new loader
-    # from the filename that is chosen using the filechoosers
-    def get_loader_from_filename(self, filename):
-        basename = os.path.basename(filename)
-        if filename.startswith(self.uefi.efi_mountpoint):
-            path = filename.partition(self.uefi.efi_mountpoint)[2].partition(basename)[0]
-            self.entry_loader_path.set_text(path)
-            new_loader = path+basename
-            return new_loader
-        else:
+    # this is used by both the Add and Edit dialogs and returns the loader
+    # path inside the partition mounted at mountpoint, or None if filename
+    # is not inside it
+    def get_loader_from_filename(self, filename, mountpoint):
+        if not filename or not mountpoint:
             return None
+        mountpoint = mountpoint.rstrip('/')
+        if not filename.startswith(mountpoint + '/'):
+            return None
+        return filename[len(mountpoint):]
 
     #
     # Timeout dialog actions
@@ -700,8 +863,8 @@ class GUEFI:
         # this is going to be used to store the path to the EFI loader when
         # the Add and Edit buttons are pressed
         self.new_loader = None
-        # and this for storing the BootNum that is going to be edited
-        self.boot_number_to_edit = None
+        # and this for storing the EditTarget of the entry being edited
+        self.edit_target = None
 
         builder = Gtk.Builder()
         builder.set_translation_domain('guefi')
