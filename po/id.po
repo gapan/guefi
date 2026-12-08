@@ -1,0 +1,213 @@
+# SOME DESCRIPTIVE TITLE.
+# Copyright (C) YEAR THE PACKAGE'S COPYRIGHT HOLDER
+# This file is distributed under the same license as the PACKAGE package.
+# FIRST AUTHOR <EMAIL@ADDRESS>, YEAR.
+# 
+# Translators:
+# Arif Budiman <arifpedia@gmail.com>, 2026
+# 
+#, fuzzy
+msgid ""
+msgstr ""
+"Project-Id-Version: PACKAGE VERSION\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2025-10-23 21:40+0300\n"
+"PO-Revision-Date: 2016-07-13 20:13+0000\n"
+"Last-Translator: Arif Budiman <arifpedia@gmail.com>, 2026\n"
+"Language-Team: Indonesian (https://app.transifex.com/gapan/teams/47809/id/)\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Language: id\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+
+#. (itstool) path: action/description
+#: org.salixos.guefi.policy.in:10
+msgid "Run GUEFI Boot Manager as root"
+msgstr "Jalankan GUEFI Boot Manager sebagai root"
+
+#. (itstool) path: action/message
+#: org.salixos.guefi.policy.in:11
+msgid "Authentication is required to run the GUEFI Boot Manager"
+msgstr "Autentikasi diperlukan untuk menjalankan GUEFI Boot Manager"
+
+#: src/guefi.ui:67
+msgid "Boot Order"
+msgstr "Urutan Boot"
+
+#: src/guefi.ui:92
+msgid "Enabled"
+msgstr "Diaktifkan"
+
+#: src/guefi.ui:107
+msgid "Boot This Next"
+msgstr "Boot Ini Berikutnya"
+
+#: src/guefi.ui:141 src/guefi.ui:392
+msgid "Add"
+msgstr "Tambah"
+
+#: src/guefi.ui:155
+msgid "Edit"
+msgstr "Sunting"
+
+#: src/guefi.ui:169
+msgid "Delete"
+msgstr "Hapus"
+
+#: src/guefi.ui:207
+msgid "Change"
+msgstr "Ubah"
+
+#: src/guefi.ui:275
+msgid "You can rearrange the boot order by dragging entries"
+msgstr "Anda dapat menyusun ulang urutan boot dengan menyeret entri"
+
+#: src/guefi.ui:324
+msgid "A GTK+3 frontend for efibootmgr"
+msgstr "Frontend GTK+3 untuk efibootmgr"
+
+#: src/guefi.ui:328
+msgid "translator-credits"
+msgstr "kredit-penerjemah"
+
+#: src/guefi.ui:357
+msgid "Add A Boot Entry"
+msgstr "Tambahkan Entri Boot"
+
+#: src/guefi.ui:378 src/guefi.ui:552 src/guefi.ui:725
+msgid "Cancel"
+msgstr "Batal"
+
+#: src/guefi.ui:426 src/guefi.ui:600
+msgid "Name:"
+msgstr "Nama:"
+
+#: src/guefi.ui:438
+msgid "Provide a name for the new boot entry."
+msgstr "Berikan nama untuk entri boot baru."
+
+#: src/guefi.ui:467 src/guefi.ui:640
+msgid "Loader path:"
+msgstr "Path loader:"
+
+#: src/guefi.ui:531
+msgid "Edit A Boot Entry"
+msgstr "Sunting Entri Boot"
+
+#: src/guefi.ui:566
+msgid "Apply"
+msgstr "Terapkan"
+
+#: src/guefi.ui:704
+msgid "Change Timeout"
+msgstr "Ubah Timeout"
+
+#: src/guefi.ui:739
+msgid "OK"
+msgstr "OK"
+
+#: src/guefi.ui:766
+msgid "Enable timeout"
+msgstr "Aktifkan timeout"
+
+#: src/guefi.ui:788 src/guefi:559
+msgid "Timeout (s):"
+msgstr "Timeout (d):"
+
+#: src/guefi:245
+msgid "This UEFI boot entry cannot be edited"
+msgstr "Entri boot UEFI ini tidak dapat disunting"
+
+#: src/guefi:258
+msgid "Are you sure you want to remove this EFI boot entry?"
+msgstr "Apakah Anda yakin ingin menghapus entri boot EFI ini?"
+
+#: src/guefi:268
+msgid "Could not delete boot entry"
+msgstr "Tidak dapat menghapus entri boot"
+
+#: src/guefi:297
+msgid "Could not set boot order"
+msgstr "Tidak dapat mengatur urutan boot"
+
+#: src/guefi:359
+msgid "Cannot set state for this boot entry"
+msgstr "Tidak dapat mengatur status untuk entri boot ini"
+
+#: src/guefi:369
+msgid "No EFI loader has been selected"
+msgstr "Tidak ada loader EFI yang dipilih"
+
+#: src/guefi:372 src/guefi:430
+msgid ""
+"Invalid name. Allowed characters are the space character and the following:"
+msgstr ""
+"Nama tidak valid. Karakter yang diizinkan adalah karakter spasi dan berikut "
+"ini:"
+
+#: src/guefi:378 src/guefi:441 src/guefi:456 src/guefi:464 src/guefi:476
+#: src/guefi:486 src/guefi:495
+msgid "Something went wrong."
+msgstr "Terjadi kesalahan."
+
+#: src/guefi:379
+msgid "Could not create new boot entry."
+msgstr "Tidak dapat membuat entri boot baru."
+
+#: src/guefi:396 src/guefi:425 src/guefi:517
+msgid ""
+"The EFI loader you have selected is not located inside the EFI partition"
+msgstr "Loader EFI yang Anda pilih tidak berada di dalam partisi EFI"
+
+#: src/guefi:398 src/guefi:427 src/guefi:519
+msgid "ERROR"
+msgstr "KESALAHAN"
+
+#: src/guefi:442
+msgid "Adding new boot entry failed."
+msgstr "Gagal menambahkan entri boot baru."
+
+#: src/guefi:457
+msgid "Could not update UEFI information."
+msgstr "Tidak dapat memperbarui informasi UEFI."
+
+#: src/guefi:465
+msgid "Deleting old boot entry failed."
+msgstr "Gagal menghapus entri boot lama."
+
+#: src/guefi:477
+msgid "Could not rearrange boot order"
+msgstr "Tidak dapat menyusun ulang urutan boot"
+
+#: src/guefi:487
+msgid "Could not disable boot entry."
+msgstr "Tidak dapat menonaktifkan entri boot."
+
+#: src/guefi:496
+msgid "Could not set BootNext attribute."
+msgstr "Tidak dapat mengatur atribut BootNext."
+
+#: src/guefi:561
+msgid "Disabled"
+msgstr "Dinonaktifkan"
+
+#: src/guefi:683
+msgid "No UEFI partition detected. Aborting."
+msgstr "Tidak terdeteksi partisi UEFI. Membatalkan."
+
+#: src/guefi:687
+msgid "UEFI partition is not mounted. Aborting."
+msgstr "Partisi UEFI tidak di-mount. Membatalkan."
+
+#: src/guefi:695
+msgid "This does not look like an UEFI system. Aborting."
+msgstr "Ini tampaknya bukan sistem UEFI. Membatalkan."
+
+#: guefi.desktop.in.h:1
+msgid "GUEFI Boot Manager"
+msgstr "GUEFI Boot Manager"
+
+#: guefi.desktop.in.h:2
+msgid "A graphical frontend to efibootmgr"
+msgstr "Frontend grafis untuk efibootmgr"
